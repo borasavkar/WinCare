@@ -121,6 +121,28 @@ $procs = @($msgs | Where-Object { $_.Kind -eq 'proc' })
 if ($procs.Count -eq 2 -and $procs[0].Pid -gt 0 -and $procs[0].Stoppable -and $procs[1].Pid -eq 0) { Pass 'running tool is reported to the UI (Stop can end read-only checks)' }
 else { Fail "tool process messages: $($procs | Out-String)" }
 
+# winget table parsing: language independent, single-space columns, spinner residue
+$en = "   - `r   \ `r" + "Name                         Id                     Version Available  Source`n" +
+      "-----------------------------------------------------------------------------`n" +
+      "Battle.net                   Blizzard.BattleNet     Unknown 2.0.0.4232 winget`n" +
+      "Mozilla Thunderbird (x64 tr) Mozilla.Thunderbird.tr 161.0   162.0      winget`n" +
+      "2 upgrades available.`n"
+# winget pads every column to the same width: build the Turkish sample the same way
+$w = 20, 18, 8, 16
+$row = { param($c) (($c[0..3] | ForEach-Object -Begin { $i = 0 } -Process { $_.PadRight($w[$i++]) }) -join '') + $c[4] }
+$tr = (& $row @('Ad', 'Kimlik', ('S' + [char]0xFC + 'r' + [char]0xFC + 'm'), ('Kullan' + [char]0x131 + 'labilir'), 'Kaynak')) + "`n" +
+      ('-' * 68) + "`n" +
+      (& $row @('Visual Studio Code', 'Microsoft.VSCode', '1.95.0', '1.96.0', 'winget')) + "`n" +
+      ('1 y' + [char]0xFC + 'kseltme kullan' + [char]0x131 + 'labilir.') + "`n"
+$cases = @(@($en, 2), @($tr, 1), @("No installed package found matching input criteria.`n", 0), @('', 0))
+$bad = @($cases | Where-Object { (Get-WingetRowCount $_[0]) -ne $_[1] } | ForEach-Object { "expected $($_[1]), got $(Get-WingetRowCount $_[0])" })
+if ($bad.Count) { Fail "winget row count: $($bad -join '; ')" } else { Pass "winget update count parsed correctly in $($cases.Count) cases (English, Turkish, none)" }
+
+# progress percentages in English and Turkish formats
+$pc = @(@('[=====  42.0%  ]', 42.0), @('Verification 45% complete.', 45.0), @(('%45 tamamland' + [char]0x131), 45.0), @('Stage: 45%; Total: 12%', 12.0), @('no number', $null))
+$bad = @($pc | Where-Object { (Get-PercentFromText $_[0]) -ne $_[1] } | ForEach-Object { "'$($_[0])' -> $(Get-PercentFromText $_[0])" })
+if ($bad.Count) { Fail "progress percent: $($bad -join '; ')" } else { Pass "progress percent read in $($pc.Count) formats" }
+
 # --- 3b2. Portable data folder ----------------------------------------------
 Write-Host "`nPortable data" -ForegroundColor Cyan
 $dataDir = Get-DataDirectory

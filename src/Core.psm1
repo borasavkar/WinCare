@@ -125,17 +125,29 @@ function Format-Size {
 }
 
 function Get-FolderSize {
+    <#
+        Files and bytes below a folder, hidden and system files included. Plain .NET
+        enumeration: much faster than Get-ChildItem on folders with thousands of
+        files. Links (junctions, symbolic links) are not followed; folders that
+        cannot be read are skipped.
+    #>
     param([string]$Path)
     $r = [pscustomobject]@{ Count = 0; Bytes = [double]0 }
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return $r }
-    try {
-        $files = Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue
-        if ($files) {
-            $m = $files | Measure-Object -Property Length -Sum
-            $r.Count = [int]$m.Count
-            $r.Bytes = [double]$m.Sum
-        }
-    } catch { }
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $r }
+    try { if (-not [IO.Directory]::Exists($Path)) { return $r } } catch { return $r }
+    $stack = New-Object System.Collections.Generic.Stack[string]
+    $stack.Push($Path)
+    $count = 0; $bytes = [double]0
+    while ($stack.Count -gt 0) {
+        $dir = New-Object IO.DirectoryInfo ($stack.Pop())
+        try { foreach ($f in $dir.EnumerateFiles()) { $count++; $bytes += $f.Length } } catch { }
+        try {
+            foreach ($d in $dir.EnumerateDirectories()) {
+                if (-not ($d.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($d.FullName) }
+            }
+        } catch { }
+    }
+    $r.Count = $count; $r.Bytes = $bytes
     $r
 }
 
@@ -435,7 +447,7 @@ function Get-SecurityStatus {
     $r = [pscustomobject]@{
         ProtectionOn = $null; SignatureAge = $null
         RebootRequired = $false; RebootReasons = @(); PendingFiles = @()
-        ErrorEvents = 0; TopSources = @(); UnexpectedShutdowns = 0
+        UnexpectedShutdowns = 0
     }
     try {
         $mp = Get-MpComputerStatus -ErrorAction Stop
@@ -454,46 +466,67 @@ function Get-SecurityStatus {
     } catch { }
 
     try {
-        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Level = 1, 2; StartTime = (Get-Date).AddDays(-7) } -ErrorAction Stop)
-        $r.ErrorEvents = $ev.Count
-        $r.TopSources = @($ev | Group-Object ProviderName | Sort-Object Count -Descending | Select-Object -First 3 |
-                          ForEach-Object { [pscustomobject]@{ Source = $_.Name; Count = $_.Count } })
-        $r.UnexpectedShutdowns = @($ev | Where-Object { $_.Id -eq 41 }).Count
+        # Kernel-Power 41: the system restarted without shutting down cleanly
+        $r.UnexpectedShutdowns = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41
+                                                                    StartTime = (Get-Date).AddDays(-7) } -ErrorAction Stop).Count
     } catch { }
     $r
 }
 
 function Get-OutdatedApps {
-    <# winget, run as a job with a hard timeout. Counting is language independent. #>
+    <#
+        winget upgrade, started directly (not as a PowerShell job): quicker, and on a
+        timeout the winget process itself is ended. Counting does not depend on the
+        language: a package row reaches the last column of the table header, the
+        summary sentence under the table ("2 upgrades available.") does not.
+    #>
     param([int]$TimeoutSeconds = 45)
     $r = [pscustomobject]@{ Supported = $false; Count = 0; TimedOut = $false }
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { return $r }
+    $cmd = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd) { return $r }
     $r.Supported = $true
-    $job = $null
+    $proc = $null
     try {
-        $job = Start-Job -ScriptBlock {
-            & winget upgrade --include-unknown --disable-interactivity --accept-source-agreements 2>&1 | Out-String
-        }
-        if (Wait-Job $job -Timeout $TimeoutSeconds) {
-            $out = Receive-Job $job -ErrorAction SilentlyContinue
-            $inTable = $false; $n = 0
-            foreach ($line in ("$out" -split "`r?`n")) {
-                if (-not $inTable) { if ($line -match '^\s*-{5,}') { $inTable = $true }; continue }
-                if ([string]::IsNullOrWhiteSpace($line)) { continue }
-                # A table row has at least 4 columns separated by 2+ spaces;
-                # the summary line ("3 upgrades available") does not.
-                if (($line -split '\s{2,}' | Where-Object { $_.Trim() }).Count -ge 4) { $n++ }
-            }
-            $r.Count = $n
-        } else {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo $cmd.Source, 'upgrade --include-unknown --disable-interactivity --accept-source-agreements'
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $proc = [Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $null = $proc.StandardError.ReadToEndAsync()          # drained so winget never blocks
+        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
             $r.TimedOut = $true
-            Stop-Job $job -ErrorAction SilentlyContinue
+            try { $proc.Kill() } catch { }
+            return $r
         }
+        $r.Count = Get-WingetRowCount $outTask.GetAwaiter().GetResult()
     } catch {
     } finally {
-        if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+        if ($proc) { $proc.Dispose() }
     }
     $r
+}
+
+function Get-WingetRowCount {
+    <# Package rows in winget's table output (see Get-OutdatedApps). #>
+    param([string]$Text)
+    # Progress spinners redraw with a bare carriage return: keep only what follows the last one
+    $lines = @($Text -split "`r?`n" | ForEach-Object { $_.Split("`r")[-1] })
+    $n = 0; $lastCol = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $l = $lines[$i]
+        if ($l -match '^\s*-{5,}\s*$') {
+            # header = the line above the dashes; its last word starts the last column
+            $h = if ($i -gt 0) { $lines[$i - 1].TrimEnd() } else { '' }
+            $m = [regex]::Match($h, '\S+$')
+            $lastCol = if ($m.Success -and $m.Index -gt 0) { $m.Index } else { -1 }
+            continue
+        }
+        if ($lastCol -lt 0 -or [string]::IsNullOrWhiteSpace($l)) { continue }
+        $t = $l.TrimEnd()
+        if ($t.Length -gt $lastCol -and $t[$lastCol - 1] -eq ' ' -and $t[$lastCol] -ne ' ') { $n++ }
+    }
+    $n
 }
 
 # =============================================================================
@@ -812,13 +845,22 @@ function Invoke-Chkdsk {
 # =============================================================================
 #  Optimization
 # =============================================================================
-function Get-OptimizeStatus {
+function Get-TaskLastRun {
+    <# Last run time of a scheduled task, or $null. Task Scheduler's COM API is far
+       quicker than the ScheduledTasks cmdlets, which load a CIM module first. #>
+    param([string]$Folder, [string]$Name)
     try {
-        $i = Get-ScheduledTask -TaskName 'ScheduledDefrag' -TaskPath '\Microsoft\Windows\Defrag\' -ErrorAction Stop | Get-ScheduledTaskInfo -ErrorAction Stop
-        if ($i.LastRunTime -and $i.LastRunTime -gt [datetime]'2000-01-01') {
-            return [pscustomobject]@{ Known = $true; LastRun = $i.LastRunTime; DaysAgo = ((Get-Date) - $i.LastRunTime).Days }
-        }
+        $svc = New-Object -ComObject Schedule.Service
+        $svc.Connect()
+        $t = $svc.GetFolder($Folder).GetTask($Name).LastRunTime
+        if ($t -and $t -gt [datetime]'2000-01-01') { return [datetime]$t }
     } catch { }
+    $null
+}
+
+function Get-OptimizeStatus {
+    $t = Get-TaskLastRun '\Microsoft\Windows\Defrag' 'ScheduledDefrag'
+    if ($t) { return [pscustomobject]@{ Known = $true; LastRun = $t; DaysAgo = ((Get-Date) - $t).Days } }
     [pscustomobject]@{ Known = $false; LastRun = $null; DaysAgo = -1 }
 }
 
@@ -867,6 +909,21 @@ function Get-PrimaryNetAdapter {
     } catch { $null }
 }
 
+function Get-DefaultGateway {
+    <# IPv4 default gateway of an interface (lowest metric), or ''. #>
+    param([int]$InterfaceIndex)
+    $rt = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -InterfaceIndex $InterfaceIndex -ErrorAction SilentlyContinue |
+          Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' } | Sort-Object RouteMetric | Select-Object -First 1
+    if ($rt) { [string]$rt.NextHop } else { '' }
+}
+
+function Test-PingOnce {
+    param([string]$Target, [int]$TimeoutMs = 1000)
+    $p = New-Object System.Net.NetworkInformation.Ping
+    try { for ($i = 0; $i -lt 2; $i++) { try { if ($p.Send($Target, $TimeoutMs).Status -eq 'Success') { return $true } } catch { } } } finally { $p.Dispose() }
+    $false
+}
+
 function Test-Network {
     <# OK | NoIp | NoGateway | NoInternet | NoAdapter #>
     $r = [pscustomobject]@{ Status = 'NoAdapter'; Adapter = ''; Description = ''; IP = ''; Speed = '' }
@@ -878,8 +935,8 @@ function Test-Network {
               Where-Object { $_.IPAddress -notmatch '^169\.254\.' -and $_.IPAddress -ne '0.0.0.0' } | Select-Object -First 1
         if (-not $ip) { $r.Status = 'NoIp'; return $r }
         $r.IP = $ip.IPAddress
-        $gw = (Get-NetIPConfiguration -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue).IPv4DefaultGateway
-        if ($gw -and -not (Test-Connection -ComputerName $gw.NextHop -Count 1 -Quiet -ErrorAction SilentlyContinue)) { $r.Status = 'NoGateway'; return $r }
+        $gw = Get-DefaultGateway $a.ifIndex
+        if ($gw -and -not (Test-PingOnce $gw)) { $r.Status = 'NoGateway'; return $r }
         # Windows' own verdict first (it checks over HTTP, not ping), then pings to
         # several public addresses: one address can be blocked by the provider
         # (1.1.1.1 was, on a working connection) without the internet being down.
@@ -956,11 +1013,11 @@ function Get-NetworkDiagnostics {
         Problems = 0; Ok = $true; Time = Get-Date
     }
     $cfg = $null
-    try {
-        $pa = Get-PrimaryNetAdapter
-        if ($pa) { $cfg = Get-NetIPConfiguration -InterfaceIndex $pa.ifIndex -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1 }
-    } catch { }
-    if ($cfg) { $r.Adapter = [string]$cfg.InterfaceAlias; $r.Gateway = [string](@($cfg.IPv4DefaultGateway)[0].NextHop) }
+    $pa = Get-PrimaryNetAdapter
+    if ($pa) {
+        $cfg = [pscustomobject]@{ InterfaceIndex = [int]$pa.ifIndex; InterfaceAlias = [string]$pa.Name }
+        $r.Adapter = $cfg.InterfaceAlias; $r.Gateway = Get-DefaultGateway $cfg.InterfaceIndex
+    }
 
     $measure = {
         param([string]$Target, [string]$Title)
@@ -1148,12 +1205,15 @@ function Test-InternetSpeed {
         Send-Progress $Notify $title 'step'
         $url = "$base/__down?bytes=50000000"
         $bodies = New-Object 'System.IO.Stream[]' $Streams
+        $resps  = New-Object 'System.Net.Http.HttpResponseMessage[]' $Streams
         $reads  = New-Object 'System.Threading.Tasks.Task[int][]' $Streams
         $bufs   = @(for ($i = 0; $i -lt $Streams; $i++) { , (New-Object byte[] 65536) })
         $open = {
             param([int]$Index)
+            if ($resps[$Index]) { try { $resps[$Index].Dispose() } catch { } }
             $resp = $client.GetAsync($url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
             [void]$resp.EnsureSuccessStatusCode()
+            $resps[$Index] = $resp
             $bodies[$Index] = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
             $reads[$Index] = $bodies[$Index].ReadAsync($bufs[$Index], 0, 65536)
         }
@@ -1175,7 +1235,11 @@ function Test-InternetSpeed {
             }
         }
         $elapsed = $sw.Elapsed.TotalMilliseconds
+        # Close the download completely before measuring upload: cancel reads still in
+        # flight, so leftover download traffic cannot slow the upload down
+        try { $client.CancelPendingRequests() } catch { }
         foreach ($b in $bodies) { if ($b) { try { $b.Dispose() } catch { } } }
+        foreach ($x in $resps)  { if ($x) { try { $x.Dispose() } catch { } } }
         if (-not $warm) { $warm = @{ Ms = 0; Bytes = 0 } }
         $r.DownMbps = & $mbps ($total - $warm.Bytes) ($elapsed - $warm.Ms)
         $r.DownBytes = $total
@@ -1183,7 +1247,7 @@ function Test-InternetSpeed {
         # --- upload ---
         $title = T 'msg.speed.up'
         Send-Progress $Notify $title 'step'
-        $chunk = New-Object byte[] (1MB)
+        $chunk = New-Object byte[] (512KB)   # small enough for a live figure on slow lines
         (New-Object Random).NextBytes($chunk)                  # random: nothing can compress it
         $posts = New-Object System.Collections.Generic.List[System.Threading.Tasks.Task]
         $post = { $c = New-Object System.Net.Http.ByteArrayContent -ArgumentList (, $chunk); $client.PostAsync("$base/__up", $c) }
@@ -1645,19 +1709,14 @@ function Get-LastUpdateDate {
 
 function Get-ComponentCleanupTask {
     <# Windows runs StartComponentCleanup on its own; this returns when it last did. #>
-    try {
-        $i = Get-ScheduledTask -TaskPath '\Microsoft\Windows\Servicing\' -TaskName 'StartComponentCleanup' -ErrorAction Stop |
-             Get-ScheduledTaskInfo -ErrorAction Stop
-        if ($i.LastRunTime -and $i.LastRunTime -gt [datetime]'2000-01-01') { return $i.LastRunTime }
-    } catch { }
-    $null
+    Get-TaskLastRun '\Microsoft\Windows\Servicing' 'StartComponentCleanup'
 }
 
 Export-ModuleMember -Function @(
     'Read-LanguageFile','Get-AvailableLanguages','Get-DefaultLanguageCode','Initialize-Language','T','Get-AppCulture',
     'Send-Progress','Format-Size','Get-FolderSize','Test-SafePath','Test-IsAdmin',
     'Get-SystemInfo','Get-DiskHealth','Get-MediaType','Get-VolumeInfo','Get-FreeSpace',
-    'Get-PendingRestart','Get-SecurityStatus','Get-OutdatedApps',
+    'Get-PendingRestart','Get-SecurityStatus','Get-OutdatedApps','Get-WingetRowCount',
     'Get-CleanupTargets','Invoke-CleanupTarget','Get-RecycleBinSize','Clear-RecycleBinSafe',
     'Get-DeliveryCacheSize','Clear-DeliveryCache','Stop-UpdateServices','Start-UpdateServices',
     'Test-ComponentStore','Invoke-ScanHealth','Repair-ComponentStore','Invoke-Sfc',
@@ -1665,7 +1724,7 @@ Export-ModuleMember -Function @(
     'Test-VolumeHealth','Repair-VolumeSpotFix','Get-OptimizeStatus','Invoke-Optimize',
     'Test-Network','Clear-DnsCache','Restart-NetworkAdapter',
     'Invoke-WindowsTool','Get-PercentFromText','Send-Live','Get-ProtectedFragments','Invoke-SfcScanFile','Test-WmiRepository','Repair-WmiRepository',
-    'Invoke-Chkdsk','Reset-NetworkStack','Test-InternetSpeed','Format-Mbps','Measure-Ping','Get-NetworkAdapterHealth','Format-LinkSpeed','Get-PrimaryNetAdapter','Get-NetworkDiagnostics','Get-PingTarget','Get-PingStats',
+    'Invoke-Chkdsk','Reset-NetworkStack','Test-InternetSpeed','Format-Mbps','Measure-Ping','Get-NetworkAdapterHealth','Format-LinkSpeed','Get-PrimaryNetAdapter','Get-DefaultGateway','Test-PingOnce','Get-TaskLastRun','Get-NetworkDiagnostics','Get-PingTarget','Get-PingStats',
     'Get-MemoryStatus','Get-CpuSample','Get-GamingReadiness','Close-AppGracefully',
     'Get-DataDirectory','Get-HistoryFileName','Get-RunHistoryPath','Read-RunHistory','Write-RunRecord','Get-LastUpdateDate','Get-ComponentCleanupTask'
 )

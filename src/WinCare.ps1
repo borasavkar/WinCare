@@ -277,6 +277,14 @@ $script:XamlTemplate = @'
     <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
     <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
 
+    <!-- Keyboard focus: a ring around the focused control, like Windows 11 -->
+    <Style x:Key="FocusRing">
+      <Setter Property="Control.Template"><Setter.Value>
+        <ControlTemplate>
+          <Border Margin="-3" CornerRadius="8" BorderThickness="2" BorderBrush="{StaticResource Text}" SnapsToDevicePixels="True"/>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
     <Style x:Key="H1" TargetType="TextBlock">
       <Setter Property="FontFamily" Value="{StaticResource Display}"/><Setter Property="FontSize" Value="28"/>
       <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="{StaticResource Text}"/>
@@ -323,6 +331,7 @@ $script:XamlTemplate = @'
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Pill" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Margin" Value="0,0,8,8"/><Setter Property="MinWidth" Value="56"/>
       <Setter Property="Template"><Setter.Value>
@@ -357,6 +366,7 @@ $script:XamlTemplate = @'
     </Style>
 
     <Style x:Key="Primary" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="{StaticResource Accent}"/>
       <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="22,10"/>
       <Setter Property="MinWidth" Value="120"/><Setter Property="Cursor" Value="Hand"/>
@@ -374,6 +384,7 @@ $script:XamlTemplate = @'
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Secondary" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Background" Value="{StaticResource Btn}"/>
       <Setter Property="Padding" Value="18,9"/><Setter Property="MinWidth" Value="96"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value>
@@ -391,6 +402,7 @@ $script:XamlTemplate = @'
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Subtle" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="{StaticResource Accent}"/><Setter Property="Padding" Value="10,6"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value>
@@ -406,6 +418,7 @@ $script:XamlTemplate = @'
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Tile" TargetType="Button">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,12,0"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template"><Setter.Value>
@@ -422,6 +435,7 @@ $script:XamlTemplate = @'
     </Style>
 
     <Style x:Key="Nav" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Margin" Value="8,1"/><Setter Property="GroupName" Value="nav"/>
       <Setter Property="Template"><Setter.Value>
@@ -447,6 +461,7 @@ $script:XamlTemplate = @'
       </Setter.Value></Setter>
     </Style>
     <Style x:Key="Choice" TargetType="RadioButton">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Margin" Value="0,0,0,4"/>
       <Setter Property="Template"><Setter.Value>
@@ -475,6 +490,7 @@ $script:XamlTemplate = @'
     </Style>
 
     <Style TargetType="CheckBox">
+      <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
       <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="CheckBox">
@@ -1580,7 +1596,8 @@ $script:XamlTemplate = @'
     </Border>
 
     <!-- ============ DIALOG ============ -->
-    <Grid x:Name="Dialog" Grid.ColumnSpan="2" Grid.RowSpan="2" Background="{StaticResource Scrim}" Visibility="Collapsed">
+    <Grid x:Name="Dialog" Grid.ColumnSpan="2" Grid.RowSpan="2" Background="{StaticResource Scrim}" Visibility="Collapsed"
+          KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle" KeyboardNavigation.DirectionalNavigation="Cycle">
       <Border Background="{StaticResource Card}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="10"
               Width="460" HorizontalAlignment="Center" VerticalAlignment="Center">
         <StackPanel>
@@ -2484,22 +2501,35 @@ function Get-SystemTool([string]$Name) {
 # Shared background bodies (strings, because they run in another runspace)
 $script:RefreshWork = {
     param($Notify, $P)
-    $cleanup = @(foreach ($t in Get-CleanupTargets) { Invoke-CleanupTarget -Target $t })
-    [pscustomobject]@{
-        System   = Get-SystemInfo
-        Disks    = @(Get-DiskHealth)
-        Volumes  = @(Get-VolumeInfo)
-        Security = Get-SecurityStatus
-        Network  = Test-Network
-        Optimize = Get-OptimizeStatus
-        Cleanup  = $cleanup
-        Delivery = Get-DeliveryCacheSize
-        Recycle  = Get-RecycleBinSize
-        LastUpdate  = Get-LastUpdateDate
-        WinCompTask = Get-ComponentCleanupTask
-        Memory   = Get-MemoryStatus
-        Adapter  = Get-NetworkAdapterHealth
+    # Three independent groups run side by side (storage / network and security /
+    # system); together they take about as long as the slowest group instead of the sum.
+    $groups = @(
+        '[ordered]@{ Disks = @(Get-DiskHealth); Volumes = @(Get-VolumeInfo); Optimize = Get-OptimizeStatus
+                     Cleanup = @(foreach ($t in Get-CleanupTargets) { Invoke-CleanupTarget -Target $t })
+                     Delivery = Get-DeliveryCacheSize; Recycle = Get-RecycleBinSize }'
+        '[ordered]@{ Network = Test-Network; Adapter = Get-NetworkAdapterHealth; Security = Get-SecurityStatus }'
+        '[ordered]@{ System = Get-SystemInfo; LastUpdate = Get-LastUpdateDate; WinCompTask = Get-ComponentCleanupTask; Memory = Get-MemoryStatus }'
+    )
+    $pool = [runspacefactory]::CreateRunspacePool(1, $groups.Count)
+    $pool.Open()
+    $jobs = foreach ($g in $groups) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript({
+            param($Core, $Dir, $Lang, $Body)
+            $ProgressPreference = 'SilentlyContinue'
+            Import-Module $Core -Force -DisableNameChecking
+            Initialize-Language -Directory $Dir -Code $Lang
+            & ([scriptblock]::Create($Body))
+        }).AddArgument($CorePath).AddArgument($LangDir).AddArgument($LangCode).AddArgument($g)
+        @{ PS = $ps; Handle = $ps.BeginInvoke() }
     }
+    $all = [ordered]@{}
+    foreach ($j in $jobs) {
+        try { foreach ($o in $j.PS.EndInvoke($j.Handle)) { if ($o -is [Collections.IDictionary]) { foreach ($k in $o.Keys) { $all[$k] = $o[$k] } } } }
+        catch { } finally { $j.PS.Dispose() }
+    }
+    $pool.Close(); $pool.Dispose()
+    [pscustomobject]$all
 }
 
 function Start-Refresh([string]$Title) {
@@ -2635,7 +2665,12 @@ function New-MainWindow {
     $script:Ui.DlgCancel.Add_Click({ Close-Dialog $false })
     $script:Win.Add_PreviewKeyDown({
         param($s, $e)
-        if ($script:Ui.Dialog.Visibility -eq 'Visible' -and $e.Key -eq 'Escape') { Close-Dialog $false; $e.Handled = $true }
+        if ($script:Ui.Dialog.Visibility -ne 'Visible') { return }
+        if ($e.Key -eq 'Escape') { Close-Dialog $false; $e.Handled = $true }
+        elseif ($e.Key -eq 'Return') {
+            $cancel = ($script:Ui.DlgCancel.Visibility -eq 'Visible' -and $script:Ui.DlgCancel.IsKeyboardFocused)
+            Close-Dialog (-not $cancel); $e.Handled = $true
+        }
     })
 
     Register-Handlers
@@ -2763,7 +2798,35 @@ function Get-RelaunchTarget {
     @{ Command = "`"$bat`""; Icon = "$(Join-Path $script:Root 'assets\WinCare.ico'),0" }
 }
 
+# Results and inputs shown on the pages, kept when the window is rebuilt for a
+# new language or theme. Result texts are in the old language, so they are kept
+# only when the language stays the same.
+$script:KeepTexts  = @('TxtCheckState','TxtScanState','TxtVerifyState','TxtWmiState','TxtAppsState','TxtRepairState','TxtSfcState',
+                       'TxtScanFileState','TxtWmiFixState','TxtCompState','TxtFsState','TxtOptState','TxtChkState','TxtWinsockState','TxtIpState')
+$script:KeepInputs = @('TxtScanPath')
+$script:KeepChecks = @('ChkDefrag','ChkModeF','ChkModeR','ChkModeFrx')
+
+function Save-PageState {
+    $st = @{ Lang = $script:Settings.Language; Texts = @{}; Inputs = @{}; Checks = @{}; FsFix = $script:Ui.BtnFsFix.Visibility }
+    foreach ($n in $script:KeepTexts)  { if ($script:Ui[$n]) { $st.Texts[$n]  = $script:Ui[$n].Text } }
+    foreach ($n in $script:KeepInputs) { if ($script:Ui[$n]) { $st.Inputs[$n] = $script:Ui[$n].Text } }
+    foreach ($n in $script:KeepChecks) { if ($script:Ui[$n]) { $st.Checks[$n] = $script:Ui[$n].IsChecked } }
+    $script:PageState = $st
+}
+
+function Restore-PageState {
+    $st = $script:PageState; $script:PageState = $null
+    if (-not $st) { return }
+    foreach ($n in $st.Inputs.Keys) { if ($script:Ui[$n]) { $script:Ui[$n].Text = $st.Inputs[$n] } }
+    foreach ($n in $st.Checks.Keys) { if ($script:Ui[$n]) { $script:Ui[$n].IsChecked = $st.Checks[$n] } }
+    if ($st.Lang -eq $script:Settings.Language) {
+        foreach ($n in $st.Texts.Keys) { if ($script:Ui[$n] -and $st.Texts[$n]) { $script:Ui[$n].Text = $st.Texts[$n] } }
+        $script:Ui.BtnFsFix.Visibility = $st.FsFix
+    }
+}
+
 function Request-Rebuild {
+    Save-PageState
     $script:Rebuild = $true
     $script:ReturnToSettings = $true
     $script:Win.Close()
@@ -3091,6 +3154,7 @@ while ($script:Rebuild) {
     if ($script:LastData) { Update-FromRefresh $script:LastData }
     if ($script:LastGame) { Update-GameView $script:LastGame }
     if ($script:LastNetDiag) { Update-NetDiagView $script:LastNetDiag }
+    Restore-PageState
     $script:Win.Add_ContentRendered({ if (-not $script:LastData) { Start-Refresh } })
     if (-not $script:JumpListTimer) {
         # twice (after 3 and 15 seconds): PowerShell writes its list at an unknown moment
