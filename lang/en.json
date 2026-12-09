@@ -6,7 +6,7 @@
     "culture": "en-US",
     "author": "WinCare contributors"
   },
-  "app.needAdmin": "WinCare needs administrator rights.\n\nPlease start it with WinCare.bat.",
+  "app.needAdmin": "WinCare needs administrator rights.\n\nPlease start it with WinCare.exe.",
   "app.started": "WinCare {0} started",
   "nav.overview": "Overview",
   "nav.cleanup": "Cleanup",
@@ -530,5 +530,8 @@
   "net.diag.power.on.d": "On some adapters these settings are linked to dropouts or slow wake-up. If your connection drops, you can turn them off in Device Manager > the adapter > Advanced. WinCare does not change them.",
   "net.diag.power.turnoff": "Windows may turn the adapter off to save power",
   "rec.netdiag": "Run when the internet is slow or drops",
-  "net.diag.loss.gwonly": "Some pings to the router itself got no answer, but nothing was lost on the way through the router to the internet. Routers answer pings to themselves with low priority, so this alone is not a problem."
+  "net.diag.loss.gwonly": "Some pings to the router itself got no answer, but nothing was lost on the way through the router to the internet. Routers answer pings to themselves with low priority, so this alone is not a problem.",
+  "stop.blocked.title": "This repair cannot be stopped safely",
+  "stop.blocked.text": "{0} is changing system files. Stopping it halfway can leave Windows in a damaged state, so WinCare lets it finish. You can keep using your PC meanwhile.",
+  "msg.spotfix.fail": "The fix could not be scheduled: {0}"
 }

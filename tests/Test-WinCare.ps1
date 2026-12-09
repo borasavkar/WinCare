@@ -91,6 +91,36 @@ foreach ($t in Get-CleanupTargets) {
 }
 Pass "every cleanup target passes the safety lock"
 
+# Edge cases: a bare drive, "..", relative paths are refused; a user named like a
+# GPU vendor is not locked out of cleanup
+$refuse = @('C:', 'c:', 'C:\Temp\..\Windows', "$env:SystemRoot\System32\..", 'Temp', '.\Temp', '\\server\share\temp')
+$wrong = @($refuse | Where-Object { Test-SafePath $_ })
+if ($wrong.Count) { Fail "safety lock allows: $($wrong -join ' | ')" } else { Pass "$($refuse.Count) tricky paths (bare drive, .., relative, network) are refused" }
+$allow = @('C:\Users\AMD\AppData\Local\Temp', 'C:\Users\NVIDIA\AppData\Local\Temp')
+$wrong = @($allow | Where-Object { -not (Test-SafePath $_) })
+if ($wrong.Count) { Fail "safety lock wrongly refuses: $($wrong -join ' | ')" } else { Pass 'users named AMD or NVIDIA can still clean their temp folder' }
+
+# Cleanup never follows or deletes a link (junction): what it points to stays intact
+$jb = Join-Path $env:TEMP ('wincare-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+try {
+    $jTarget = Join-Path $jb 'target'; $jClean = Join-Path $jb 'clean'
+    New-Item -ItemType Directory -Path $jTarget, $jClean -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $jTarget 'keep.txt'), 'keep')
+    [IO.File]::WriteAllText((Join-Path $jClean 'junk.tmp'), 'junk')
+    New-Item -ItemType Junction -Path (Join-Path $jClean 'link') -Target $jTarget | Out-Null
+    $null = Invoke-CleanupTarget -Target ([pscustomobject]@{ Key = 'UserTemp'; Path = $jClean; Days = 0; Pattern = '' }) -Apply
+    $ok = (Test-Path (Join-Path $jTarget 'keep.txt')) -and (Test-Path (Join-Path $jClean 'link')) -and -not (Test-Path (Join-Path $jClean 'junk.tmp'))
+    if ($ok) { Pass 'cleanup deletes files but leaves links and their targets alone' } else { Fail 'cleanup touched a junction or its target' }
+} catch { Fail "junction test: $($_.Exception.Message)" }
+finally { Remove-Item -LiteralPath $jb -Recurse -Force -ErrorAction SilentlyContinue }
+
+# The UI is told which tool runs and whether Stop may end it
+$msgs = New-Object System.Collections.Generic.List[object]
+$null = Invoke-WindowsTool (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/c', 'exit', '0') -Stoppable -Notify { param($m) $msgs.Add($m) }
+$procs = @($msgs | Where-Object { $_.Kind -eq 'proc' })
+if ($procs.Count -eq 2 -and $procs[0].Pid -gt 0 -and $procs[0].Stoppable -and $procs[1].Pid -eq 0) { Pass 'running tool is reported to the UI (Stop can end read-only checks)' }
+else { Fail "tool process messages: $($procs | Out-String)" }
+
 # --- 3b2. Portable data folder ----------------------------------------------
 Write-Host "`nPortable data" -ForegroundColor Cyan
 $dataDir = Get-DataDirectory
@@ -102,6 +132,11 @@ $hp = Get-RunHistoryPath
 $env:WINCARE_HISTORY = $saved
 if ((Split-Path -Leaf $hp) -match '^history-[A-Za-z0-9_-]+\.json$' -and (Split-Path -Parent $hp) -eq $dataDir) { Pass "run history is per computer: $(Split-Path -Leaf $hp)" }
 else { Fail "unexpected run history path: $hp" }
+
+$pa = Get-PrimaryNetAdapter
+if ($null -eq $pa) { Write-Host '  [INFO] no physical network adapter (skipped)' -ForegroundColor DarkGray }
+elseif (@(Get-NetAdapter -Physical | Where-Object ifIndex -eq $pa.ifIndex).Count) { Pass "primary network adapter is physical: $($pa.Name)" }
+else { Fail "primary network adapter is not physical: $($pa.Name)" }
 
 # --- 3c. Performance checks (read-only) -----------------------------------
 Write-Host "`nPerformance checks" -ForegroundColor Cyan

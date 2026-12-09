@@ -15,6 +15,7 @@
 
 Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'   # no progress records: nothing shows them, and they cost time
 
 # =============================================================================
 #  Localization
@@ -142,6 +143,11 @@ function Test-SafePath {
     <# Safety lock: drive roots, Windows and profile roots can never be cleaned. #>
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    # A bare drive ("C:") is refused BEFORE normalizing: GetFullPath would turn it
+    # into the current folder of that drive. Only absolute local paths are accepted.
+    if ($Path.Trim().TrimEnd('\') -match '^[A-Za-z]:$') { return $false }
+    if ($Path -notmatch '^[A-Za-z]:\\') { return $false }
+    try { $Path = [IO.Path]::GetFullPath($Path) } catch { return $false }   # resolves ".."
     $p = $Path.TrimEnd('\')
     if ($p -match '^[A-Za-z]:$') { return $false }
     if ($p.Length -lt 8) { return $false }
@@ -150,7 +156,8 @@ function Test-SafePath {
     # "C:\WINDOWS\Prefetch" would NOT match "\Windows\Prefetch".
     $oic = [StringComparison]::OrdinalIgnoreCase
     foreach ($k in @($env:SystemRoot, $env:SystemDrive, $env:USERPROFILE,
-                     $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramFiles)) {
+                     $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA, $env:ProgramFiles,
+                     ${env:ProgramFiles(x86)}, $env:PUBLIC)) {
         if ($k -and [string]::Equals($p, $k.TrimEnd('\'), $oic)) { return $false }
     }
     foreach ($frag in $script:ProtectedFragments) { if ($p.IndexOf($frag, $oic) -ge 0) { return $false } }
@@ -162,8 +169,14 @@ function Test-SafePath {
 $script:ProtectedFragments = @(
     '\Microsoft\Windows\Explorer'     # thumbcache_*.db, iconcache_*.db
     '\D3DSCache'                       # DirectX shader cache
-    '\NVIDIA'                          # DXCache, GLCache, ComputeCache
-    '\AMD\'                            # DxCache, GLCache, VkCache
+    '\NVIDIA\DXCache'
+    '\NVIDIA\GLCache'
+    '\NVIDIA\ComputeCache'
+    '\NVIDIA Corporation\NV_Cache'
+    '\AMD\DxCache'
+    '\AMD\DxcCache'
+    '\AMD\GLCache'
+    '\AMD\VkCache'
     '\Intel\ShaderCache'
     '\ShaderCache'
     '\Windows\Prefetch'
@@ -218,6 +231,7 @@ function Invoke-WindowsTool {
         [string]$InputText,
         [switch]$Unicode,          # sfc.exe writes UTF-16
         [switch]$Quiet,            # lines go to the live panel only, not the log
+        [switch]$Stoppable,        # read-only: the Stop button may end it
         [scriptblock]$Notify
     )
     $name = [IO.Path]::GetFileNameWithoutExtension($FilePath)
@@ -265,6 +279,9 @@ function Invoke-WindowsTool {
     $proc = $null
     try {
         $proc = [Diagnostics.Process]::Start($psi)
+        # The UI needs the process to stop it: stopping the runspace alone would
+        # leave the tool running (and holding its locks) in the background
+        if ($Notify) { try { & $Notify ([pscustomobject]@{ Kind = 'proc'; Pid = $proc.Id; Stoppable = [bool]$Stoppable; Command = $display; Text = ''; Time = Get-Date }) } catch { } }
         if ($InputText) { $proc.StandardInput.Write($InputText); $proc.StandardInput.Close() }
         $errTask = $proc.StandardError.ReadToEndAsync()     # drained in parallel: no pipe deadlock
         $buf = New-Object char[] 2048
@@ -288,6 +305,7 @@ function Invoke-WindowsTool {
         Send-Progress $Notify $_.Exception.Message 'error'
     } finally {
         if ($proc) { $proc.Dispose() }
+        if ($Notify) { try { & $Notify ([pscustomobject]@{ Kind = 'proc'; Pid = 0; Stoppable = $true; Command = ''; Text = ''; Time = Get-Date }) } catch { } }
     }
     [pscustomobject]@{ Command = $display; ExitCode = $code; Lines = $lines; Ok = ($code -eq 0) }
 }
@@ -545,6 +563,8 @@ function Invoke-CleanupTarget {
     $limit = if ($Target.Days -gt 0) { (Get-Date).AddDays(-$Target.Days) } else { $null }
     try {
         foreach ($item in (Get-ChildItem -LiteralPath $Target.Path -Force -ErrorAction SilentlyContinue)) {
+            # A link (junction / symbolic link) points elsewhere: it is left alone
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $r.Kept++; continue }
             if ($Target.Pattern -and -not (Test-NameLike $item.Name $Target.Pattern)) { $r.Kept++; continue }
             if ($limit) {
                 # With an age filter, folders are never touched: an old folder
@@ -647,7 +667,7 @@ $script:Wmi  = Join-Path $env:SystemRoot 'System32\wbem\winmgmt.exe'
 function Test-ComponentStore {
     <# DISM /CheckHealth - instant, reads the corruption flag only. #>
     param([scriptblock]$Notify)
-    $r = Invoke-WindowsTool $script:Dism @('/Online','/Cleanup-Image','/CheckHealth') -Notify $Notify
+    $r = Invoke-WindowsTool $script:Dism @('/Online','/Cleanup-Image','/CheckHealth') -Stoppable -Notify $Notify
     if ($r.Ok) { Send-Progress $Notify (T 'msg.check.ok') 'ok' } else { Send-Progress $Notify (T 'msg.check.bad' $r.ExitCode) 'warn' }
     [pscustomobject]@{ Healthy = $r.Ok; Code = $r.ExitCode }
 }
@@ -655,7 +675,7 @@ function Test-ComponentStore {
 function Invoke-ScanHealth {
     <# DISM /ScanHealth - full scan, read-only. #>
     param([scriptblock]$Notify)
-    $r = Invoke-WindowsTool $script:Dism @('/Online','/Cleanup-Image','/ScanHealth') -Notify $Notify
+    $r = Invoke-WindowsTool $script:Dism @('/Online','/Cleanup-Image','/ScanHealth') -Stoppable -Notify $Notify
     if ($r.Ok) { Send-Progress $Notify (T 'msg.scan.ok') 'ok' } else { Send-Progress $Notify (T 'msg.scan.bad') 'warn' }
     [pscustomobject]@{ Healthy = $r.Ok; Code = $r.ExitCode }
 }
@@ -671,7 +691,7 @@ function Repair-ComponentStore {
 function Get-ComponentStoreAnalysis {
     <# DISM /AnalyzeComponentStore - output is returned as-is, never parsed. #>
     param([scriptblock]$Notify)
-    $r = Invoke-WindowsTool $script:Dism @('/Online','/Cleanup-Image','/AnalyzeComponentStore') -Notify $Notify -Quiet
+    $r = Invoke-WindowsTool $script:Dism @('/Online','/Cleanup-Image','/AnalyzeComponentStore') -Stoppable -Notify $Notify -Quiet
     @($r.Lines | Where-Object { $_ -match '^\S.*:\s*\S' -and $_.Length -lt 90 -and $_ -notmatch '^(Deployment Image|Version|Image Version)' })
 }
 
@@ -695,7 +715,7 @@ function Invoke-ComponentCleanup {
 function Invoke-Sfc {
     <# sfc /scannow (verify + repair) or sfc /verifyonly (check only). #>
     param([ValidateSet('scannow','verifyonly')][string]$Mode = 'scannow', [scriptblock]$Notify)
-    $r = Invoke-WindowsTool $script:Sfc @("/$Mode") -Unicode -Notify $Notify
+    $r = Invoke-WindowsTool $script:Sfc @("/$Mode") -Unicode -Stoppable:($Mode -eq 'verifyonly') -Notify $Notify
     if ($r.Ok) { Send-Progress $Notify (T 'msg.sfc.ok') 'ok' } else { Send-Progress $Notify (T 'msg.sfc.bad' $r.ExitCode) 'warn' }
     [pscustomobject]@{ Ok = $r.Ok; Code = $r.ExitCode; Mode = $Mode }
 }
@@ -716,7 +736,7 @@ function Invoke-SfcScanFile {
 function Test-WmiRepository {
     <# winmgmt /verifyrepository - read-only consistency check. #>
     param([scriptblock]$Notify)
-    $r = Invoke-WindowsTool $script:Wmi @('/verifyrepository') -Notify $Notify
+    $r = Invoke-WindowsTool $script:Wmi @('/verifyrepository') -Stoppable -Notify $Notify
     if ($r.Ok) { Send-Progress $Notify (T 'msg.wmi.ok') 'ok' } else { Send-Progress $Notify (T 'msg.wmi.bad' $r.ExitCode) 'warn' }
     [pscustomobject]@{ Consistent = $r.Ok; Code = $r.ExitCode }
 }
@@ -754,9 +774,13 @@ function Repair-VolumeSpotFix {
         record and leads to an endless "disk error" loop.
     #>
     param([string]$Letter = $env:SystemDrive.TrimEnd(':'), [scriptblock]$Notify)
-    try { $null = Repair-Volume -DriveLetter $Letter -SpotFix -ErrorAction Stop } catch { }
+    try { $null = Repair-Volume -DriveLetter $Letter -SpotFix -ErrorAction Stop }
+    catch {
+        Send-Progress $Notify (T 'msg.spotfix.fail' $_.Exception.Message) 'error'
+        return [pscustomobject]@{ Ok = $false; Error = $_.Exception.Message }
+    }
     Send-Progress $Notify (T 'msg.spotfix.scheduled') 'ok'
-    [pscustomobject]@{ Ok = $true }
+    [pscustomobject]@{ Ok = $true; Error = '' }
 }
 
 function Invoke-Chkdsk {
@@ -822,12 +846,33 @@ function Invoke-Optimize {
 # =============================================================================
 #  Network
 # =============================================================================
+function Get-PrimaryNetAdapter {
+    <#
+        The physical adapter the internet goes through: the one with the default
+        route (lowest metric), else the first physical adapter that is up, else
+        any physical adapter. Virtual adapters (Hyper-V, WSL, VPN, Docker) are
+        never chosen, whatever their names are in the OS language.
+    #>
+    try {
+        $phys = @(Get-NetAdapter -Physical -ErrorAction Stop)
+        if (-not $phys.Count) { return $null }
+        $routes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { $_.RouteMetric + $_.InterfaceMetric })
+        foreach ($rt in $routes) {
+            $a = $phys | Where-Object { $_.ifIndex -eq $rt.ifIndex -and $_.Status -eq 'Up' } | Select-Object -First 1
+            if ($a) { return $a }
+        }
+        $up = $phys | Where-Object Status -eq 'Up' | Sort-Object ifIndex | Select-Object -First 1
+        if ($up) { return $up }
+        $phys | Sort-Object ifIndex | Select-Object -First 1
+    } catch { $null }
+}
+
 function Test-Network {
     <# OK | NoIp | NoGateway | NoInternet | NoAdapter #>
     $r = [pscustomobject]@{ Status = 'NoAdapter'; Adapter = ''; Description = ''; IP = ''; Speed = '' }
     try {
-        $a = Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up' | Select-Object -First 1
-        if (-not $a) { return $r }
+        $a = Get-PrimaryNetAdapter
+        if (-not $a -or $a.Status -ne 'Up') { return $r }
         $r.Adapter = $a.Name; $r.Description = $a.InterfaceDescription; $r.Speed = "$($a.LinkSpeed)"
         $ip = Get-NetIPAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
               Where-Object { $_.IPAddress -notmatch '^169\.254\.' -and $_.IPAddress -ne '0.0.0.0' } | Select-Object -First 1
@@ -861,11 +906,8 @@ function Get-NetworkAdapterHealth {
         Driver = ''; DriverDate = $null; Problem = $false; Time = Get-Date
     }
     try {
-        $up = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')
-        if (-not $up.Count) { return $r }
-        # Prefer the adapter that has the default gateway (the one the internet uses)
-        $gw = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { $_.InterfaceIndex })
-        $a = @($up | Where-Object { $gw -contains $_.ifIndex }) + $up | Select-Object -First 1
+        $a = Get-PrimaryNetAdapter
+        if (-not $a -or $a.Status -ne 'Up') { return $r }
         $r.Found = $true; $r.Name = $a.Name; $r.Description = $a.InterfaceDescription
         $r.LinkBps = [double]$a.Speed; $r.FullDuplex = $a.FullDuplex
         $r.Driver = [string]$a.DriverVersion
@@ -914,7 +956,10 @@ function Get-NetworkDiagnostics {
         Problems = 0; Ok = $true; Time = Get-Date
     }
     $cfg = $null
-    try { $cfg = Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1 } catch { }
+    try {
+        $pa = Get-PrimaryNetAdapter
+        if ($pa) { $cfg = Get-NetIPConfiguration -InterfaceIndex $pa.ifIndex -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1 }
+    } catch { }
     if ($cfg) { $r.Adapter = [string]$cfg.InterfaceAlias; $r.Gateway = [string](@($cfg.IPv4DefaultGateway)[0].NextHop) }
 
     $measure = {
@@ -1080,7 +1125,10 @@ function Test-InternetSpeed {
 
         # --- latency ---
         Send-Progress $Notify (T 'msg.speed.ping') 'step'
-        $samples = Measure-Ping -Notify $Notify -Title (T 'msg.speed.ping')
+        # Probe first: a provider may block 1.1.1.1, and 10 pings that time out would
+        # add about 15 seconds before the HTTP fallback below
+        $probe = Measure-Ping -Count 2 -TimeoutMs 1000
+        $samples = if ($probe.Count) { Measure-Ping -Notify $Notify -Title (T 'msg.speed.ping') } else { , (New-Object System.Collections.Generic.List[double]) }
         if ($samples.Count -lt 5) {
             # ICMP blocked: fall back to HTTP round trips on a reused connection
             $samples.Clear()
@@ -1207,9 +1255,7 @@ function Restart-NetworkAdapter {
     <# Same as Disable + Enable in Device Manager. Settings are not changed. #>
     param([scriptblock]$Notify)
     try {
-        $a = Get-NetAdapter -ErrorAction Stop |
-             Where-Object { $_.InterfaceDescription -notmatch 'Bluetooth|Virtual|VPN|TAP|Loopback|WAN Miniport|Hyper-V' } |
-             Sort-Object @{ Expression = { $_.Status -eq 'Up' }; Descending = $true }, ifIndex | Select-Object -First 1
+        $a = Get-PrimaryNetAdapter
         if (-not $a) { Send-Progress $Notify (T 'msg.adapter.none') 'warn'; return $false }
         Send-Progress $Notify (T 'msg.adapter.restarting' $a.Name) 'step'
         Restart-NetAdapter -Name $a.Name -ErrorAction Stop
@@ -1619,7 +1665,7 @@ Export-ModuleMember -Function @(
     'Test-VolumeHealth','Repair-VolumeSpotFix','Get-OptimizeStatus','Invoke-Optimize',
     'Test-Network','Clear-DnsCache','Restart-NetworkAdapter',
     'Invoke-WindowsTool','Get-PercentFromText','Send-Live','Get-ProtectedFragments','Invoke-SfcScanFile','Test-WmiRepository','Repair-WmiRepository',
-    'Invoke-Chkdsk','Reset-NetworkStack','Test-InternetSpeed','Format-Mbps','Measure-Ping','Get-NetworkAdapterHealth','Format-LinkSpeed','Get-NetworkDiagnostics','Get-PingTarget','Get-PingStats',
+    'Invoke-Chkdsk','Reset-NetworkStack','Test-InternetSpeed','Format-Mbps','Measure-Ping','Get-NetworkAdapterHealth','Format-LinkSpeed','Get-PrimaryNetAdapter','Get-NetworkDiagnostics','Get-PingTarget','Get-PingStats',
     'Get-MemoryStatus','Get-CpuSample','Get-GamingReadiness','Close-AppGracefully',
     'Get-DataDirectory','Get-HistoryFileName','Get-RunHistoryPath','Read-RunHistory','Write-RunRecord','Get-LastUpdateDate','Get-ComponentCleanupTask'
 )

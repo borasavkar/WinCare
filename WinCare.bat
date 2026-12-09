@@ -4,7 +4,9 @@
 setlocal
 net session >nul 2>&1
 if %errorlevel% neq 0 (
-    powershell -NoProfile -Command "Start-Process -Verb RunAs -FilePath '%~f0'"
+    rem Passed through a variable: a quote in the folder name cannot break the command
+    set "WC_SELF=%~f0"
+    powershell -NoProfile -Command "Start-Process -Verb RunAs -FilePath $env:WC_SELF"
     exit /b
 )
 if not exist "%~dp0src\WinCare.ps1" (

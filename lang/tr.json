@@ -6,7 +6,7 @@
     "culture": "tr-TR",
     "author": "WinCare contributors"
   },
-  "app.needAdmin": "WinCare yönetici yetkisi gerektirir.\n\nLütfen WinCare.bat ile başlatın.",
+  "app.needAdmin": "WinCare yönetici yetkisi gerektirir.\n\nLütfen WinCare.exe ile başlatın.",
   "app.started": "WinCare {0} başlatıldı",
   "nav.overview": "Genel bakış",
   "nav.cleanup": "Temizlik",
@@ -530,5 +530,8 @@
   "net.diag.power.on.d": "Bazı ağ kartlarında bu ayarlar bağlantı kopmaları ya da geç uyanmayla ilişkilendirilir. Bağlantınız kopuyorsa Aygıt Yöneticisi > ağ kartı > Gelişmiş bölümünden kapatabilirsiniz. WinCare bunları değiştirmez.",
   "net.diag.power.turnoff": "Windows enerji tasarrufu için ağ kartını kapatabilir",
   "rec.netdiag": "İnternet yavaşladığında ya da koptuğunda çalıştırın",
-  "net.diag.loss.gwonly": "Modemin kendisine giden bazı ping'ler yanıtsız kaldı, ama modemin üzerinden internete giden trafikte kayıp yok. Modemler kendilerine gelen ping'e düşük öncelikle yanıt verir; bu tek başına bir sorun değildir."
+  "net.diag.loss.gwonly": "Modemin kendisine giden bazı ping'ler yanıtsız kaldı, ama modemin üzerinden internete giden trafikte kayıp yok. Modemler kendilerine gelen ping'e düşük öncelikle yanıt verir; bu tek başına bir sorun değildir.",
+  "stop.blocked.title": "Bu onarım güvenle durdurulamaz",
+  "stop.blocked.text": "{0} şu an sistem dosyalarını değiştiriyor. Yarıda kesmek Windows'u bozuk bir durumda bırakabilir; bu yüzden WinCare onun bitmesini bekliyor. Bu sırada bilgisayarınızı kullanabilirsiniz.",
+  "msg.spotfix.fail": "Onarım planlanamadı: {0}"
 }

@@ -1679,6 +1679,7 @@ function Set-LivePercent([double]$Percent, [string]$Raw) {
 }
 
 function Receive-Message($m) {
+    if ($m.Kind -eq 'proc') { $script:ActiveProc = $(if ($m.Pid) { $m } else { $null }); return }
     if ($m.Kind -eq 'live') {
         if ($null -ne $m.Percent) { Set-LivePercent ([double]$m.Percent) $m.Text }
         elseif ($m.Text) { Add-LiveLine $m.Text }
@@ -1740,6 +1741,7 @@ function Invoke-Pump {
         try { $script:Job.Runspace.Close(); $script:Job.Dispose() } catch { }
         $script:Job = $null
         Set-Busy $false (T 'status.ready')
+        $script:ActiveProc = $null
         if ($script:OnDoneHistory -and -not $script:Stopped) { Save-Run $script:OnDoneHistory (Get-ResultOk $script:Shared.Result) }
         $script:OnDoneHistory = ''; $script:Stopped = $false
         $cb = $script:OnDone; $script:OnDone = $null
@@ -2511,25 +2513,27 @@ $script:CleanWork = {
     $count = 0; $bytes = [double]0
     $svc = $false
     if ($P.Keys -contains 'WUCache') { $svc = Stop-UpdateServices -Notify $Notify }
-    foreach ($t in Get-CleanupTargets) {
-        if ($P.Keys -notcontains $t.Key) { continue }
-        $r = Invoke-CleanupTarget -Target $t -Apply -Notify $Notify
-        $count += $r.Count; $bytes += $r.Bytes
-    }
-    if ($svc) { Start-UpdateServices -Notify $Notify }
+    try {
+        foreach ($t in Get-CleanupTargets) {
+            if ($P.Keys -notcontains $t.Key) { continue }
+            $r = Invoke-CleanupTarget -Target $t -Apply -Notify $Notify
+            $count += $r.Count; $bytes += $r.Bytes
+        }
+    } finally { if ($svc) { Start-UpdateServices -Notify $Notify } }   # also on an error or Stop
     if ($P.Keys -contains 'Delivery')   { $r = Clear-DeliveryCache -Notify $Notify; $count += $r.Count; $bytes += $r.Bytes }
     if ($P.Keys -contains 'RecycleBin') { $r = Clear-RecycleBinSafe -Notify $Notify; $count += $r.Count; $bytes += $r.Bytes }
     if ($P.Dns) { Clear-DnsCache -Notify $Notify | Out-Null }
     if ($P.Check) { $c = Test-ComponentStore -Notify $Notify } else { $c = $null }
-    [pscustomobject]@{ Count = $count; Bytes = $bytes; Check = $c }
+    [pscustomobject]@{ Ok = $true; Count = $count; Bytes = $bytes; Check = $c }
 }
 
 $script:DeepWork = {
     param($Notify, $P)
     $count = 0; $bytes = [double]0
     $svc = Stop-UpdateServices -Notify $Notify
-    foreach ($t in Get-CleanupTargets) { $r = Invoke-CleanupTarget -Target $t -Apply -Notify $Notify; $count += $r.Count; $bytes += $r.Bytes }
-    if ($svc) { Start-UpdateServices -Notify $Notify }
+    try {
+        foreach ($t in Get-CleanupTargets) { $r = Invoke-CleanupTarget -Target $t -Apply -Notify $Notify; $count += $r.Count; $bytes += $r.Bytes }
+    } finally { if ($svc) { Start-UpdateServices -Notify $Notify } }   # also on an error or Stop
     $r = Clear-DeliveryCache -Notify $Notify; $count += $r.Count; $bytes += $r.Bytes
     Clear-DnsCache -Notify $Notify | Out-Null
     $check = Test-ComponentStore -Notify $Notify
@@ -2778,6 +2782,14 @@ function Register-Handlers {
     })
 
     $u.BtnStop.Add_Click({
+        $ap = $script:ActiveProc
+        if ($ap -and -not $ap.Stoppable) {
+            # DISM /RestoreHealth, sfc /scannow, chkdsk... change system files: let them finish
+            Show-Dialog -Title (T 'stop.blocked.title') -Text (T 'stop.blocked.text' $ap.Command)
+            return
+        }
+        if ($ap) { try { Stop-Process -Id $ap.Pid -Force -ErrorAction Stop } catch { } }
+        $script:ActiveProc = $null
         if ($script:Job) { try { $script:Job.Stop() } catch { }; $script:Stopped = $true; Add-Log (T 'status.stopped') 'warn'; $script:Shared.Done = $true }
     })
 
@@ -2910,7 +2922,10 @@ function Register-Handlers {
     $u.BtnFsFix.Add_Click({
         Confirm-Action (T 'spotfix.confirm.title') (T 'spotfix.confirm.text') (T 'spotfix.confirm.ok') {
             Invoke-Background -Title (T 'disks.fs.fix') -Work { param($n,$p) Repair-VolumeSpotFix -Notify $n } -Done {
-                param($r) $script:Ui.TxtFsState.Text = T 'disks.fs.scheduled'; $script:Ui.BtnFsFix.Visibility = 'Collapsed'
+                param($r)
+                $x = @($r)[-1]
+                if ($x -and $x.Ok) { $script:Ui.TxtFsState.Text = T 'disks.fs.scheduled'; $script:Ui.BtnFsFix.Visibility = 'Collapsed' }
+                else { $script:Ui.TxtFsState.Text = T 'msg.spotfix.fail' $(if ($x) { $x.Error } else { '' }) }
             }
         }
     })
