@@ -533,5 +533,8 @@
   "net.diag.loss.gwonly": "Some pings to the router itself got no answer, but nothing was lost on the way through the router to the internet. Routers answer pings to themselves with low priority, so this alone is not a problem.",
   "stop.blocked.title": "This repair cannot be stopped safely",
   "stop.blocked.text": "{0} is changing system files. Stopping it halfway can leave Windows in a damaged state, so WinCare lets it finish. You can keep using your PC meanwhile.",
-  "msg.spotfix.fail": "The fix could not be scheduled: {0}"
+  "msg.spotfix.fail": "The fix could not be scheduled: {0}",
+  "disks.health.unknown": "health could not be read",
+  "disk.warn.Warning": "Windows reports a warning for this disk - back up your data",
+  "disk.warn.Unhealthy": "Windows reports this disk as unhealthy - back up your data now"
 }

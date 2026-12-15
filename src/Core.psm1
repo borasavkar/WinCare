@@ -360,16 +360,34 @@ function Get-SystemInfo {
 # =============================================================================
 #  Disks
 # =============================================================================
+function Get-CimRaw {
+    <#
+        Value of a CIM property as Windows stores it. The Storage cmdlets show names
+        ("Healthy", "SSD", "Fixed") only through the module's type data; when that is
+        not loaded they return bare numbers, and comparing those with names once made
+        every healthy disk look bad. Numbers are always there, so they are used.
+    #>
+    param($Object, [string]$Name)
+    try { $p = $Object.CimInstanceProperties[$Name]; if ($p) { return $p.Value } } catch { }
+    $null
+}
+
+function ConvertTo-MediaName   { param($Raw) switch ("$Raw") { '3' { 'HDD' } '4' { 'SSD' } '5' { 'SCM' } default { 'Unknown' } } }
+function ConvertTo-HealthName  { param($Raw) switch ("$Raw") { '0' { 'Healthy' } '1' { 'Warning' } '2' { 'Unhealthy' } default { 'Unknown' } } }
+
 function Get-DiskHealth {
     $list = New-Object System.Collections.Generic.List[object]
     try {
         foreach ($d in (Get-PhysicalDisk -ErrorAction Stop | Sort-Object DeviceId)) {
             $item = [pscustomobject]@{
-                Id = $d.DeviceId; Name = $d.FriendlyName; Media = [string]$d.MediaType
-                Bus = [string]$d.BusType; Size = [double]$d.Size; Health = [string]$d.HealthStatus
+                Id = $d.DeviceId; Name = $d.FriendlyName; Media = (ConvertTo-MediaName (Get-CimRaw $d 'MediaType'))
+                Bus = [string]$d.BusType; Size = [double]$d.Size; Health = (ConvertTo-HealthName (Get-CimRaw $d 'HealthStatus'))
                 Temperature = $null; Wear = $null; PowerOnHours = $null; Errors = 0
-                Problem = ($d.HealthStatus -ne 'Healthy'); Warnings = @()
+                Problem = $false; Warnings = @()
             }
+            # Only a real "Warning" / "Unhealthy" from Windows is a problem; a status that
+            # cannot be read is shown as unknown, never as a bad disk
+            if ($item.Health -in 'Warning', 'Unhealthy') { $item.Problem = $true; $item.Warnings = @(T "disk.warn.$($item.Health)") }
             try {
                 $rc = $d | Get-StorageReliabilityCounter -ErrorAction Stop
                 if ($rc) {
@@ -386,7 +404,7 @@ function Get-DiskHealth {
                     if ($null -ne $item.Wear        -and $item.Wear -ge 80)        { $w += (T 'disk.warn.wear' $item.Wear) }
                     if ($null -ne $item.Temperature -and $item.Temperature -ge 70) { $w += (T 'disk.warn.temp' $item.Temperature) }
                     if ($w.Count) { $item.Problem = $true }
-                    $item.Warnings = $w
+                    $item.Warnings = @($item.Warnings) + $w
                 }
             } catch { }
             $list.Add($item)
@@ -400,7 +418,7 @@ function Get-MediaType {
     try {
         $part = Get-Partition -DriveLetter $Letter -ErrorAction Stop
         $pd = Get-PhysicalDisk -ErrorAction Stop | Where-Object { $_.DeviceId -eq $part.DiskNumber }
-        if ($pd) { return [pscustomobject]@{ Media = [string]$pd.MediaType; Name = $pd.FriendlyName; Bus = [string]$pd.BusType; DiskId = [string]$pd.DeviceId } }
+        if ($pd) { return [pscustomobject]@{ Media = (ConvertTo-MediaName (Get-CimRaw $pd 'MediaType')); Name = $pd.FriendlyName; Bus = [string]$pd.BusType; DiskId = [string]$pd.DeviceId } }
     } catch { }
     [pscustomobject]@{ Media = 'Unknown'; Name = ''; Bus = ''; DiskId = '' }
 }
@@ -409,7 +427,7 @@ function Get-VolumeInfo {
     $list = New-Object System.Collections.Generic.List[object]
     try {
         foreach ($v in (Get-Volume -ErrorAction Stop |
-                        Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 0 } |
+                        Where-Object { $_.DriveLetter -and (Get-CimRaw $_ 'DriveType') -eq 3 -and $_.Size -gt 0 } |      # 3 = fixed
                         Sort-Object DriveLetter)) {
             $free = $v.SizeRemaining / $v.Size * 100
             $mt = Get-MediaType -Letter $v.DriveLetter
@@ -417,7 +435,7 @@ function Get-VolumeInfo {
                 Letter = [string]$v.DriveLetter; Label = $v.FileSystemLabel
                 Free = [double]$v.SizeRemaining; Total = [double]$v.Size
                 FreePercent = [math]::Round($free, 1); UsedPercent = [math]::Round(100 - $free, 1)
-                FileSystem = $v.FileSystemType; Media = $mt.Media; DiskId = $mt.DiskId; Low = ($free -lt 10)
+                FileSystem = [string](Get-CimRaw $v 'FileSystem'); Media = $mt.Media; DiskId = $mt.DiskId; Low = ($free -lt 10)
                 IsSystem = ([string]$v.DriveLetter -ieq $env:SystemDrive.TrimEnd(':'))
             })
         }
@@ -627,7 +645,7 @@ function Invoke-CleanupTarget {
 function Get-RecycleBinSize {
     $bytes = [double]0; $count = 0
     try {
-        foreach ($v in (Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' })) {
+        foreach ($v in (Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and (Get-CimRaw $_ 'DriveType') -eq 3 })) {
             $m = Get-FolderSize ("{0}:\`$Recycle.Bin" -f $v.DriveLetter)
             $bytes += $m.Bytes; $count += $m.Count
         }
@@ -1715,7 +1733,7 @@ function Get-ComponentCleanupTask {
 Export-ModuleMember -Function @(
     'Read-LanguageFile','Get-AvailableLanguages','Get-DefaultLanguageCode','Initialize-Language','T','Get-AppCulture',
     'Send-Progress','Format-Size','Get-FolderSize','Test-SafePath','Test-IsAdmin',
-    'Get-SystemInfo','Get-DiskHealth','Get-MediaType','Get-VolumeInfo','Get-FreeSpace',
+    'Get-SystemInfo','Get-CimRaw','ConvertTo-MediaName','ConvertTo-HealthName','Get-DiskHealth','Get-MediaType','Get-VolumeInfo','Get-FreeSpace',
     'Get-PendingRestart','Get-SecurityStatus','Get-OutdatedApps','Get-WingetRowCount',
     'Get-CleanupTargets','Invoke-CleanupTarget','Get-RecycleBinSize','Clear-RecycleBinSafe',
     'Get-DeliveryCacheSize','Clear-DeliveryCache','Stop-UpdateServices','Start-UpdateServices',

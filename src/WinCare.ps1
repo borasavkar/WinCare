@@ -1871,7 +1871,8 @@ function Update-FromRefresh($Data) {
             $lineParts += $vd.Name
             if ($null -ne $vd.Temperature) { $lineParts += (T 'disks.temp' $vd.Temperature) }
             if ($null -ne $vd.Wear) { $lineParts += (T 'disks.wear' $vd.Wear) }
-            $lineParts += if ($vd.Problem) { T 'disks.health.bad' } else { T 'disks.health.ok' }
+            $lineParts += if ($vd.Problem) { (T 'disks.health.bad') + ': ' + (@($vd.Warnings) -join ', ') }
+                          elseif ($vd.Health -eq 'Healthy') { T 'disks.health.ok' } else { T 'disks.health.unknown' }
         }
         $barKey = if ($v.UsedPercent -ge 90) { 'Bad' } elseif ($v.UsedPercent -ge 80) { 'Warn' } else { 'Accent' }
         $title = if ($v.Label) { "$($v.Letter):  $($v.Label)" } else { "$($v.Letter):" }
@@ -1912,7 +1913,7 @@ function Update-FromRefresh($Data) {
     # Attention
     $att = New-Object System.Collections.ObjectModel.ObservableCollection[object]
     $add = { param($g, $b, $t, $d) $att.Add([pscustomobject]@{ Glyph = [string][char]$g; Brush = (Get-Brush $b); Title = $t; Detail = $d }) }
-    foreach ($d in $bad) { & $add 0xE7BA 'Bad' (T 'att.disk' $d.Name) ((@($d.Warnings) + $d.Health) -join ' | ') }
+    foreach ($d in $bad) { & $add 0xE7BA 'Bad' (T 'att.disk' $d.Name) (@($d.Warnings) -join ' | ') }
     foreach ($v in @($Data.Volumes | Where-Object { $_.Low })) { & $add 0xE7BA 'Warn' (T 'att.lowspace' $v.Letter $v.FreePercent) (T 'att.lowspace.d') }
     if ($sec.ProtectionOn -eq $false) { & $add 0xE7BA 'Bad' (T 'att.protection') (T 'att.protection.d') }
     elseif ($sec.SignatureAge -gt 3) { & $add 0xE7BA 'Warn' (T 'att.signature' $sec.SignatureAge) (T 'att.signature.d') }
@@ -2501,35 +2502,24 @@ function Get-SystemTool([string]$Name) {
 # Shared background bodies (strings, because they run in another runspace)
 $script:RefreshWork = {
     param($Notify, $P)
-    # Three independent groups run side by side (storage / network and security /
-    # system); together they take about as long as the slowest group instead of the sum.
-    $groups = @(
-        '[ordered]@{ Disks = @(Get-DiskHealth); Volumes = @(Get-VolumeInfo); Optimize = Get-OptimizeStatus
-                     Cleanup = @(foreach ($t in Get-CleanupTargets) { Invoke-CleanupTarget -Target $t })
-                     Delivery = Get-DeliveryCacheSize; Recycle = Get-RecycleBinSize }'
-        '[ordered]@{ Network = Test-Network; Adapter = Get-NetworkAdapterHealth; Security = Get-SecurityStatus }'
-        '[ordered]@{ System = Get-SystemInfo; LastUpdate = Get-LastUpdateDate; WinCompTask = Get-ComponentCleanupTask; Memory = Get-MemoryStatus }'
-    )
-    $pool = [runspacefactory]::CreateRunspacePool(1, $groups.Count)
-    $pool.Open()
-    $jobs = foreach ($g in $groups) {
-        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
-        [void]$ps.AddScript({
-            param($Core, $Dir, $Lang, $Body)
-            $ProgressPreference = 'SilentlyContinue'
-            Import-Module $Core -Force -DisableNameChecking
-            Initialize-Language -Directory $Dir -Code $Lang
-            & ([scriptblock]::Create($Body))
-        }).AddArgument($CorePath).AddArgument($LangDir).AddArgument($LangCode).AddArgument($g)
-        @{ PS = $ps; Handle = $ps.BeginInvoke() }
+    # One after the other on purpose. v1.10.0 ran these in parallel runspaces, but
+    # Windows PowerShell 5.1 does not load the Storage / NetAdapter type data safely
+    # from several runspaces at once: properties came back raw or empty at random.
+    [pscustomobject]@{
+        System   = Get-SystemInfo
+        Disks    = @(Get-DiskHealth)
+        Volumes  = @(Get-VolumeInfo)
+        Security = Get-SecurityStatus
+        Network  = Test-Network
+        Adapter  = Get-NetworkAdapterHealth
+        Optimize = Get-OptimizeStatus
+        Cleanup  = @(foreach ($t in Get-CleanupTargets) { Invoke-CleanupTarget -Target $t })
+        Delivery = Get-DeliveryCacheSize
+        Recycle  = Get-RecycleBinSize
+        LastUpdate  = Get-LastUpdateDate
+        WinCompTask = Get-ComponentCleanupTask
+        Memory   = Get-MemoryStatus
     }
-    $all = [ordered]@{}
-    foreach ($j in $jobs) {
-        try { foreach ($o in $j.PS.EndInvoke($j.Handle)) { if ($o -is [Collections.IDictionary]) { foreach ($k in $o.Keys) { $all[$k] = $o[$k] } } } }
-        catch { } finally { $j.PS.Dispose() }
-    }
-    $pool.Close(); $pool.Dispose()
-    [pscustomobject]$all
 }
 
 function Start-Refresh([string]$Title) {

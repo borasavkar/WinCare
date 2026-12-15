@@ -61,6 +61,7 @@ foreach ($t in Get-CleanupTargets) { [void]$used.Add("clean.$($t.Key).name"); [v
 foreach ($k in 'Delivery','RecycleBin') { [void]$used.Add("clean.$k.name"); [void]$used.Add("clean.$k.desc") }
 foreach ($s in 'OK','NoIp','NoGateway','NoInternet','NoAdapter') { [void]$used.Add("net.state.$s") }
 foreach ($h in (& (Get-Module Core) { $script:AppHints.Keys })) { [void]$used.Add("perf.hint.$h") }
+foreach ($h in 'Warning', 'Unhealthy') { [void]$used.Add("disk.warn.$h") }
 $missing = @($used | Where-Object { -not $en.ContainsKey($_) })
 if ($missing.Count) { Fail "keys used in code but missing in en.json: $($missing -join ', ')" } else { Pass "$($used.Count) keys used, all defined" }
 $unused = @($en.Keys | Where-Object { -not $used.Contains($_) })
@@ -142,6 +143,19 @@ if ($bad.Count) { Fail "winget row count: $($bad -join '; ')" } else { Pass "win
 $pc = @(@('[=====  42.0%  ]', 42.0), @('Verification 45% complete.', 45.0), @(('%45 tamamland' + [char]0x131), 45.0), @('Stage: 45%; Total: 12%', 12.0), @('no number', $null))
 $bad = @($pc | Where-Object { (Get-PercentFromText $_[0]) -ne $_[1] } | ForEach-Object { "'$($_[0])' -> $(Get-PercentFromText $_[0])" })
 if ($bad.Count) { Fail "progress percent: $($bad -join '; ')" } else { Pass "progress percent read in $($pc.Count) formats" }
+
+# Disk health must agree with Windows, also when names are not available (raw numbers)
+$mapOk = (ConvertTo-HealthName 0) -eq 'Healthy' -and (ConvertTo-HealthName 1) -eq 'Warning' -and (ConvertTo-HealthName 2) -eq 'Unhealthy' -and
+         (ConvertTo-HealthName $null) -eq 'Unknown' -and (ConvertTo-MediaName 3) -eq 'HDD' -and (ConvertTo-MediaName 4) -eq 'SSD'
+if ($mapOk) { Pass 'disk health and media type values are mapped' } else { Fail 'disk health / media mapping' }
+$truth = @(Get-PhysicalDisk -ErrorAction SilentlyContinue)
+$ours = @(Get-DiskHealth)
+$diff = @($ours | Where-Object { $o = $_; $t = $truth | Where-Object DeviceId -eq $o.Id; "$($t.HealthStatus)" -ne $o.Health })
+if ($ours.Count -eq $truth.Count -and -not $diff.Count) { Pass "disk health agrees with Windows for $($ours.Count) disk(s)" } else { Fail "disk health differs from Windows: $(($diff | ForEach-Object { "$($_.Name)=$($_.Health)" }) -join ', ')" }
+
+# The refresh must not use parallel runspaces (see the comment in RefreshWork)
+$work = [regex]::Match([IO.File]::ReadAllText((Join-Path $src 'WinCare.ps1')), '(?s)\$script:RefreshWork = \{(.*?)\r?\n\}\r?\n').Groups[1].Value
+if ($work -and $work -notmatch 'CreateRunspacePool|BeginInvoke') { Pass 'refresh runs in a single runspace' } else { Fail 'refresh uses parallel runspaces' }
 
 # --- 3b2. Portable data folder ----------------------------------------------
 Write-Host "`nPortable data" -ForegroundColor Cyan

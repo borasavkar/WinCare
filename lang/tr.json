@@ -533,5 +533,8 @@
   "net.diag.loss.gwonly": "Modemin kendisine giden bazı ping'ler yanıtsız kaldı, ama modemin üzerinden internete giden trafikte kayıp yok. Modemler kendilerine gelen ping'e düşük öncelikle yanıt verir; bu tek başına bir sorun değildir.",
   "stop.blocked.title": "Bu onarım güvenle durdurulamaz",
   "stop.blocked.text": "{0} şu an sistem dosyalarını değiştiriyor. Yarıda kesmek Windows'u bozuk bir durumda bırakabilir; bu yüzden WinCare onun bitmesini bekliyor. Bu sırada bilgisayarınızı kullanabilirsiniz.",
-  "msg.spotfix.fail": "Onarım planlanamadı: {0}"
+  "msg.spotfix.fail": "Onarım planlanamadı: {0}",
+  "disks.health.unknown": "sağlık durumu okunamadı",
+  "disk.warn.Warning": "Windows bu disk için uyarı veriyor - verilerinizi yedekleyin",
+  "disk.warn.Unhealthy": "Windows bu diski sağlıksız bildiriyor - verilerinizi hemen yedekleyin"
 }
